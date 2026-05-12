@@ -272,8 +272,9 @@ def completed_count(result_payload: dict[str, Any]) -> int:
     )
 
 
-def set_current_paper(result_payload: dict[str, Any], paper_index: int) -> None:
-    result_payload["current_paper_index"] = paper_index
+def set_current_paper_index(result_payload: dict[str, Any], paper_index: int) -> None:
+    max_index = len(result_payload["assigned_papers"]) - 1
+    result_payload["current_paper_index"] = min(max(paper_index, 0), max_index)
     save_result(result_payload)
 
 
@@ -281,21 +282,34 @@ def build_rank_map(ranking_order: list[str]) -> dict[str, int]:
     return {model_label: index + 1 for index, model_label in enumerate(ranking_order)}
 
 
-def initialize_ranking_state(paper_id: str, response: dict[str, Any]) -> None:
+def selectbox_state_key(username: str, paper_id: str, index: int) -> str:
+    return f"rank_{username}_{paper_id}_{index}"
+
+
+def initialize_ranking_state(username: str, paper_id: str, response: dict[str, Any]) -> None:
     ranking_order = response.get("ranking_order", [])
     defaults = ranking_order[:] if len(ranking_order) == 4 else MODEL_LABELS[:]
 
-    for index in range(4):
-        key = f"rank_{paper_id}_{index}"
+
+    for index, model_label in enumerate(defaults):
+        key = selectbox_state_key(username, paper_id, index)
         if key not in st.session_state:
-            st.session_state[key] = defaults[index]
+            st.session_state[key] = model_label
 
 
-def ranking_from_session(paper_id: str) -> list[str]:
-    return [st.session_state.get(f"rank_{paper_id}_{index}", "") for index in range(4)]
+def ranking_from_session(username: str, paper_id: str) -> list[str]:
+    return [
+        st.session_state.get(selectbox_state_key(username, paper_id, index), MODEL_LABELS[index])
+        for index in range(4)
+    ]
 
 
-def save_ranking_if_valid(result_payload: dict[str, Any], paper_id: str, ranking_order: list[str]) -> tuple[bool, str]:
+def saved_ranking_matches_session(username: str, response: dict[str, Any], paper_id: str) -> bool:
+    return response.get("ranking_order", []) == ranking_from_session(username, paper_id)
+
+
+def save_ranking_if_valid(result_payload: dict[str, Any], paper_id: str) -> tuple[bool, str]:
+    ranking_order = ranking_from_session(result_payload["username"], paper_id)
     if any(model_label not in MODEL_LABELS for model_label in ranking_order):
         return False, "Each rank must be assigned to one of Model A, Model B, Model C, or Model D."
 
@@ -339,9 +353,9 @@ def render_model_cards(model_payloads: dict[str, dict[str, str]]) -> None:
     st.subheader("Anonymized Consolidated Reviews")
     st.caption("Rank the models based on how well they consolidate the raw reviews.")
 
-    columns = st.columns(2)
+    model_tabs = st.tabs(MODEL_LABELS)
     for index, model_label in enumerate(MODEL_LABELS):
-        with columns[index % 2]:
+        with model_tabs[index]:
             with st.container(border=True):
                 st.markdown(f"### {model_label}")
                 for section in SECTION_ORDER:
@@ -351,35 +365,54 @@ def render_model_cards(model_payloads: dict[str, dict[str, str]]) -> None:
                     )
 
 
-def render_ranking_panel(result_payload: dict[str, Any], paper_id: str, read_only: bool) -> tuple[bool, str]:
+def ordinal_label(index: int) -> str:
+    return ["1st", "2nd", "3rd", "4th"][index]
+
+
+def render_ranking_panel(
+    result_payload: dict[str, Any],
+    username: str,
+    paper_id: str,
+    paper_index: int,
+    read_only: bool,
+) -> None:
     response = result_payload["responses"][paper_id]
-    initialize_ranking_state(paper_id, response)
+    initialize_ranking_state(username, paper_id, response)
 
     with st.container(border=True):
         st.markdown("### Ranking")
-        st.caption("Assign a unique rank to each model. Changes are autosaved immediately.")
+        st.caption("Choose one model for each rank, then press `Save this paper`.")
 
         for index, label in enumerate(["1st", "2nd", "3rd", "4th"]):
             st.selectbox(
                 label,
                 MODEL_LABELS,
-                key=f"rank_{paper_id}_{index}",
+                key=selectbox_state_key(username, paper_id, index),
                 disabled=read_only,
             )
 
         if read_only:
             st.info("This assignment has been submitted and is now read-only.")
-            return True, "Submitted"
+            return
 
-        ranking_order = ranking_from_session(paper_id)
-        is_valid, message = save_ranking_if_valid(result_payload, paper_id, ranking_order)
+        if response_is_complete(response) and saved_ranking_matches_session(username, response, paper_id):
+            timestamp = response.get("last_saved_at")
+            if timestamp:
+                st.success(f"Saved for this paper. Last saved at {timestamp}.")
+        elif response_is_complete(response):
+            st.warning("You have unsaved changes for this paper.")
+        else:
+            st.info("This paper is not saved yet.")
 
-        if is_valid and response_is_complete(result_payload["responses"][paper_id]):
-            st.success("Ranking saved.")
-        elif not is_valid:
-            st.warning(message)
-
-        return is_valid, message
+        if st.button("Save this paper", key=f"save_paper_{paper_id}", type="primary"):
+            is_valid, message = save_ranking_if_valid(result_payload, paper_id)
+            if is_valid:
+                next_index = min(paper_index + 1, len(result_payload["assigned_papers"]) - 1)
+                set_current_paper_index(result_payload, next_index)
+                st.session_state["save_message"] = f"Saved {paper_id}."
+                st.rerun()
+            else:
+                st.error(message)
 
 
 def render_instructions() -> None:
@@ -389,10 +422,10 @@ def render_instructions() -> None:
         1. Log in using your assigned username, for example `person-7`.
         2. Read the raw reviews on the left.
         3. Compare them against the 4 anonymized model outputs on the right.
-        4. Rank `Model A` to `Model D` from best (`1st`) to weakest (`4th`).
+        4. Use the dropdown menus to assign `Model A` to `Model D` from best (`1st`) to weakest (`4th`).
         5. Each rank must be unique. Ties are not allowed.
-        6. You may revisit and edit any paper until final submit.
-        7. Your work is autosaved every time you make a valid ranking.
+        6. Press `Save this paper` after you finish ranking each paper.
+        7. You may revisit and edit any paper until final submit.
         8. After all five papers are complete, press `Final Submit`.
         9. Email your saved result file from `results/` to `yash.more@research.iiit.ac.in` with subject `annotations`.
         """
@@ -421,7 +454,7 @@ def render_completion_panel(result_payload: dict[str, Any]) -> None:
             return
 
         if not is_complete:
-            st.info("Finish ranking all 5 papers before final submission.")
+            st.info("Save all 5 papers before final submission.")
             return
 
         confirm = st.checkbox(
@@ -438,31 +471,19 @@ def format_paper_label(paper_id: str, is_ranked: bool) -> str:
     return f"{paper_id} ({status})"
 
 
-def render_sidebar(result_payload: dict[str, Any]) -> int:
-    assigned_papers = result_payload["assigned_papers"]
-    current_index = int(result_payload.get("current_paper_index", 0))
-
+def render_sidebar(result_payload: dict[str, Any]) -> None:
     st.sidebar.header("Annotator Session")
     st.sidebar.write(f"**Username:** `{result_payload['username']}`")
     st.sidebar.write(f"**Saved file:** `results/{result_payload['username']}.json`")
 
     finished = completed_count(result_payload)
-    total = len(assigned_papers)
+    total = len(result_payload["assigned_papers"])
     st.sidebar.progress(finished / total)
     st.sidebar.write(f"Completed papers: **{finished}/{total}**")
-
-    options = [
-        format_paper_label(
-            paper_id,
-            response_is_complete(result_payload["responses"][paper_id]),
-        )
-        for paper_id in assigned_papers
-    ]
-    selected_label = st.sidebar.selectbox("Jump to paper", options, index=current_index)
-    selected_index = options.index(selected_label)
-    if selected_index != current_index:
-        set_current_paper(result_payload, selected_index)
-        current_index = selected_index
+    st.sidebar.markdown("Use the five paper tabs in the main view to move between papers.")
+    for paper_id in result_payload["assigned_papers"]:
+        status = "Saved" if response_is_complete(result_payload["responses"][paper_id]) else "Not saved"
+        st.sidebar.write(f"- `{paper_id}`: {status}")
 
     if st.sidebar.button("Log Out"):
         st.session_state.pop("username", None)
@@ -472,8 +493,6 @@ def render_sidebar(result_payload: dict[str, Any]) -> int:
     st.sidebar.markdown(
         f"After final submit, email `results/{result_payload['username']}.json` to `{INSTRUCTION_EMAIL}` with subject `{INSTRUCTION_SUBJECT}`."
     )
-
-    return current_index
 
 
 def render_login(available_usernames: list[str]) -> None:
@@ -509,38 +528,43 @@ def render_app(data_index: dict[str, Any]) -> None:
 
     bundle = load_annotator_bundle(username)
     result_payload = load_result(username, bundle["assigned_papers"])
-    current_index = render_sidebar(result_payload)
+    render_sidebar(result_payload)
     assigned_papers = bundle["assigned_papers"]
-    current_paper_id = assigned_papers[current_index]
-    current_paper = bundle["papers"][current_paper_id]
+    current_paper_index = int(result_payload.get("current_paper_index", 0))
 
     st.title("Human Evaluation for Consolidated Paper Reviews")
+    if st.session_state.get("save_message"):
+        st.success(st.session_state.pop("save_message"))
+
     evaluation_tab, instructions_tab = st.tabs(["Evaluation", "Instructions"])
 
     with instructions_tab:
         render_instructions()
 
     with evaluation_tab:
-        st.markdown(f"### Paper {current_index + 1} of {len(assigned_papers)}")
-        st.markdown(f"**Paper ID:** `{current_paper_id}`")
         st.progress(completed_count(result_payload) / len(assigned_papers))
+        paper_tab_labels = [f"Paper {index + 1}" for index in range(len(assigned_papers))]
+        paper_tabs = st.tabs(
+            paper_tab_labels,
+            default=paper_tab_labels[current_paper_index],
+        )
 
-        left_col, right_col = st.columns([1.1, 1.3], gap="large")
-        with left_col:
-            render_raw_reviews(current_paper["raw_reviews"])
-        with right_col:
-            render_ranking_panel(result_payload, current_paper_id, result_payload["completed"])
-            render_model_cards(current_paper["models"])
+        for index, paper_id in enumerate(assigned_papers):
+            current_paper = bundle["papers"][paper_id]
+            with paper_tabs[index]:
+                st.markdown(f"### Paper {index + 1} of {len(assigned_papers)}")
+                st.markdown(f"**Paper ID:** `{paper_id}`")
+                if response_is_complete(result_payload["responses"][paper_id]):
+                    st.caption("Status: saved")
+                else:
+                    st.caption("Status: not saved")
 
-        prev_col, next_col = st.columns(2)
-        with prev_col:
-            if st.button("Previous", disabled=current_index == 0):
-                set_current_paper(result_payload, current_index - 1)
-                st.rerun()
-        with next_col:
-            if st.button("Next", disabled=current_index == len(assigned_papers) - 1):
-                set_current_paper(result_payload, current_index + 1)
-                st.rerun()
+                left_col, right_col = st.columns([1.1, 1.3], gap="large")
+                with left_col:
+                    render_raw_reviews(current_paper["raw_reviews"])
+                with right_col:
+                    render_ranking_panel(result_payload, username, paper_id, index, result_payload["completed"])
+                    render_model_cards(current_paper["models"])
 
         render_completion_panel(result_payload)
 

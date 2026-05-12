@@ -2,32 +2,37 @@
 
 ## Start the App
 
-1. Install dependencies:
+1. Clone the repository:
+
+```bash
+git clone <repo-url>
+cd human-evals
+```
+
+2. Install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-2. Start the app:
+3. Start the app:
 
 ```bash
 streamlit run app.py
 ```
 
-3. Open the local URL shown by Streamlit in your browser.
+4. Open the local URL shown by Streamlit in your browser.
 
 ## How to Annotate
 
 1. Log in using your assigned username in the format `person-<number>`, for example `person-7`.
-2. Read the raw reviews on the left.
-3. Compare them against the 4 anonymized model outputs on the right.
-4. Rank the models using unique ranks:
-   - `1st` = best consolidation
-   - `4th` = weakest consolidation
-5. Use the paper selector, `Previous`, or `Next` to move between your 5 assigned papers.
-6. You may revisit and edit any paper until final submit.
-7. The app autosaves after every valid ranking.
-8. After all 5 papers are complete, press `Final Submit`.
+2. Open each of your 5 paper tabs one by one.
+3. Read the raw reviews on the left.
+4. Compare them against the 4 anonymized model outputs on the right.
+5. Use the dropdown menus to assign the models from best (`1st`) to weakest (`4th`).
+6. Press `Save this paper` after finishing each paper.
+7. You may revisit and edit any paper until final submit.
+8. After all 5 papers are saved, press `Final Submit`.
 
 ## Final Step
 
